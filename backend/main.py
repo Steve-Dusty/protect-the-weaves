@@ -28,6 +28,7 @@ from analysis.forecaster import CostForecaster
 from analysis.benchmarker import AgentBenchmarker
 from analysis.report_builder import ReportBuilder
 from store import ObservabilityStore
+import tools
 from websocket_manager import ConnectionManager
 from weave_client import init_weave
 
@@ -73,6 +74,17 @@ async def startup() -> None:
     except Exception:
         pass
 
+    # Initialize router for traffic generator
+    memory = MemoryAgent()
+    search = SearchAgent()
+    support = SupportAgent(memory=memory, search=search)
+    billing = BillingAgent(memory=memory)
+    router = RouterAgent(support=support, billing=billing, search=search)
+    traffic_generator.router = router
+
+    # Start background traffic generation loop
+    asyncio.create_task(traffic_generator.generate_loop())
+
 
 # ---------------------------------------------------------------------------
 # Models
@@ -106,22 +118,81 @@ class BudgetRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Sample Data
 # ---------------------------------------------------------------------------
+# Expanded message pool categorized by type for realistic demo traffic
+DEMO_MESSAGES = {
+    "support_tier1": [
+        "I can't log into my account",
+        "Password reset not working",
+        "Can't access dashboard",
+        "Login timeout issues",
+        "2FA code not arriving",
+        "Account locked after failed attempts",
+        "Forgot username, need help",
+        "Session expires too quickly",
+        "Can't update profile information",
+        "Email verification link expired",
+        "Profile picture won't upload",
+        "Notification settings not saving",
+        "Mobile app won't sync",
+        "Browser compatibility issues",
+        "Dark mode not working",
+    ],
+    "support_tier2": [
+        "API integration failing",
+        "Webhook not triggering",
+        "Data export incomplete",
+        "SSO configuration issues",
+        "Rate limiting errors",
+        "GraphQL query optimization",
+        "Batch processing failures",
+        "Webhook signature validation",
+        "OAuth token refresh issues",
+        "Database migration support",
+        "Custom domain setup help",
+        "CORS configuration problems",
+        "WebSocket connection drops",
+        "API versioning questions",
+        "SDK authentication errors",
+    ],
+    "billing": [
+        "How do I upgrade my plan?",
+        "My payment was charged twice",
+        "I need a refund for last month",
+        "Billing address needs updating",
+        "Invoice not received",
+        "Payment method declined",
+        "Upgrade to enterprise plan",
+        "Downgrade subscription tier",
+        "Cancel my subscription",
+        "Proration questions",
+        "Tax exemption certificate",
+        "Volume discount inquiry",
+        "Annual vs monthly pricing",
+        "Add payment method",
+        "Update credit card info",
+    ],
+    "search": [
+        "Where can I find the API docs?",
+        "What are the rate limits?",
+        "How do I add team members?",
+        "Search isn't returning results",
+        "Find API v2 documentation",
+        "Search integration guides",
+        "Locate webhook examples",
+        "Find pricing information",
+        "Search for changelog",
+        "Look up error codes",
+        "Find migration guide",
+        "Search security best practices",
+        "Locate SDK documentation",
+        "Find compliance information",
+        "Search feature roadmap",
+    ],
+}
+
+# Flatten for backward compatibility
 SAMPLE_MESSAGES = [
-    "I can't log into my account",
-    "How do I upgrade my plan?",
-    "My payment was charged twice",
-    "Where can I find the API docs?",
-    "I need a refund for last month",
-    "How do I set up SSO?",
-    "The dashboard is loading slowly",
-    "Can I export my data?",
-    "I want to cancel my subscription",
-    "Help me integrate the webhook",
-    "What are the rate limits?",
-    "My API key isn't working",
-    "How do I add team members?",
-    "Billing address needs updating",
-    "Search isn't returning results",
+    msg for category in DEMO_MESSAGES.values() for msg in category
 ]
 
 SAMPLE_USERS = [
@@ -137,6 +208,17 @@ SAMPLE_USERS = [
 
 # Initialize store now that SAMPLE_USERS is defined
 store = ObservabilityStore(sample_users=SAMPLE_USERS)
+
+# Import and initialize traffic generator
+from traffic_generator import TrafficGenerator
+
+traffic_generator = TrafficGenerator(
+    router=None,  # Will be set after agent init
+    store=store,
+    ws_manager=ws_manager,
+    sample_users=SAMPLE_USERS,
+    sample_messages=DEMO_MESSAGES,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -317,15 +399,17 @@ async def simulate_streaming(req: SimulateRequest):
 # ---------------------------------------------------------------------------
 @app.get("/graph")
 async def get_graph():
-    """Return the knowledge graph + metrics from the last simulation."""
-    if _latest_graph is None:
+    """Return the knowledge graph + metrics from the last simulation or demo traffic."""
+    # Try store.latest_graph first (updated by demo traffic), fallback to _latest_graph (from simulate button)
+    graph = store.latest_graph if store.latest_graph else _latest_graph
+    if graph is None:
         return {"nodes": [], "edges": [], "metrics": {
             "latencyByAgent": [],
             "tokensByAgent": [],
             "errorsByAgent": [],
             "timeline": [],
         }}
-    return _latest_graph
+    return graph
 
 
 @app.post("/recommend")
@@ -468,6 +552,169 @@ async def get_departments():
         })
 
     return {"departments": departments}
+
+
+# ---------------------------------------------------------------------------
+# Routes — Usage Suggestions (for departments and users)
+# ---------------------------------------------------------------------------
+@app.get("/api/usage-suggestions")
+async def get_usage_suggestions():
+    """Get usage suggestions for all users and departments to help reduce costs."""
+    all_results = store.all_results or _latest_results or []
+
+    if not all_results:
+        return {"suggestions": [], "heavy_users": [], "department_insights": []}
+
+    # Calculate totals for comparison
+    total_tokens = sum(r.tokens_used for r in all_results)
+    total_requests = len(all_results)
+    avg_tokens_per_request = total_tokens / total_requests if total_requests > 0 else 0
+
+    # Analyze per-user usage
+    user_stats: dict[str, dict] = {}
+    for r in all_results:
+        uid = r.user_id or "unknown"
+        if uid not in user_stats:
+            profile = next((u for u in SAMPLE_USERS if u["id"] == uid), None)
+            user_stats[uid] = {
+                "user_id": uid,
+                "name": profile["name"] if profile else "Unknown",
+                "department": profile["department"] if profile else "Unknown",
+                "role": profile["role"] if profile else "Unknown",
+                "requests": 0,
+                "tokens": 0,
+                "errors": 0,
+                "agents_used": set(),
+            }
+        user_stats[uid]["requests"] += 1
+        user_stats[uid]["tokens"] += r.tokens_used
+        user_stats[uid]["agents_used"].add(r.agent)
+        if r.error:
+            user_stats[uid]["errors"] += 1
+
+    # Identify heavy users (above average)
+    avg_tokens_per_user = total_tokens / len(user_stats) if user_stats else 0
+    heavy_users = []
+
+    for uid, stats in user_stats.items():
+        pct_of_total = (stats["tokens"] / total_tokens * 100) if total_tokens > 0 else 0
+        tokens_vs_avg = stats["tokens"] / avg_tokens_per_user if avg_tokens_per_user > 0 else 1
+
+        suggestion = None
+        severity = "normal"
+
+        if tokens_vs_avg > 2.0:
+            severity = "high"
+            suggestion = f"Using {tokens_vs_avg:.1f}x more tokens than average. Consider batching requests or using cached responses."
+        elif tokens_vs_avg > 1.5:
+            severity = "medium"
+            suggestion = f"Token usage is {int((tokens_vs_avg - 1) * 100)}% above average. Review query patterns for optimization."
+        elif stats["errors"] > 0 and stats["errors"] / stats["requests"] > 0.1:
+            severity = "medium"
+            suggestion = f"High error rate ({stats['errors']}/{stats['requests']} requests). Errors waste tokens - consider retry logic."
+
+        heavy_users.append({
+            "user_id": uid,
+            "name": stats["name"],
+            "department": stats["department"],
+            "role": stats["role"],
+            "requests": stats["requests"],
+            "tokens": stats["tokens"],
+            "pct_of_total": round(pct_of_total, 1),
+            "tokens_vs_avg": round(tokens_vs_avg, 2),
+            "errors": stats["errors"],
+            "severity": severity,
+            "suggestion": suggestion,
+        })
+
+    # Sort by tokens (highest first)
+    heavy_users.sort(key=lambda x: x["tokens"], reverse=True)
+
+    # Department-level insights
+    dept_stats: dict[str, dict] = {}
+    for uid, stats in user_stats.items():
+        dept = stats["department"]
+        if dept not in dept_stats:
+            dept_stats[dept] = {"tokens": 0, "requests": 0, "users": 0, "errors": 0}
+        dept_stats[dept]["tokens"] += stats["tokens"]
+        dept_stats[dept]["requests"] += stats["requests"]
+        dept_stats[dept]["users"] += 1
+        dept_stats[dept]["errors"] += stats["errors"]
+
+    department_insights = []
+    avg_dept_tokens = total_tokens / len(dept_stats) if dept_stats else 0
+
+    for dept, stats in dept_stats.items():
+        pct_of_total = (stats["tokens"] / total_tokens * 100) if total_tokens > 0 else 0
+        tokens_vs_avg = stats["tokens"] / avg_dept_tokens if avg_dept_tokens > 0 else 1
+        cost_estimate = stats["tokens"] * 0.00003
+
+        suggestions = []
+        if tokens_vs_avg > 1.5:
+            suggestions.append(f"Department uses {int((tokens_vs_avg - 1) * 100)}% more tokens than average")
+        if stats["errors"] > 0:
+            suggestions.append(f"Has {stats['errors']} failed requests - review error handling")
+        if stats["requests"] > 0 and stats["tokens"] / stats["requests"] > avg_tokens_per_request * 1.3:
+            suggestions.append("High tokens per request - consider prompt optimization")
+
+        department_insights.append({
+            "department": dept,
+            "tokens": stats["tokens"],
+            "requests": stats["requests"],
+            "users": stats["users"],
+            "errors": stats["errors"],
+            "pct_of_total": round(pct_of_total, 1),
+            "cost_estimate": round(cost_estimate, 4),
+            "suggestions": suggestions if suggestions else ["Usage within normal range"],
+        })
+
+    department_insights.sort(key=lambda x: x["tokens"], reverse=True)
+
+    # Generate overall suggestions
+    suggestions = []
+    if heavy_users and heavy_users[0]["tokens_vs_avg"] > 2:
+        top_user = heavy_users[0]
+        suggestions.append({
+            "type": "user_heavy",
+            "severity": "high",
+            "title": f"{top_user['name']} is using {top_user['pct_of_total']}% of all tokens",
+            "description": f"Consider reviewing {top_user['name']}'s ({top_user['department']}) usage patterns. They're using {top_user['tokens_vs_avg']:.1f}x the average.",
+            "action": "Review user activity and suggest query optimization",
+        })
+
+    if department_insights:
+        top_dept = department_insights[0]
+        if top_dept["pct_of_total"] > 40:
+            suggestions.append({
+                "type": "dept_heavy",
+                "severity": "medium",
+                "title": f"{top_dept['department']} department uses {top_dept['pct_of_total']}% of resources",
+                "description": f"The {top_dept['department']} team might benefit from department-wide optimization training.",
+                "action": "Schedule optimization review with department lead",
+            })
+
+    total_errors = sum(u["errors"] for u in heavy_users)
+    if total_errors > 0 and total_errors / total_requests > 0.05:
+        suggestions.append({
+            "type": "error_rate",
+            "severity": "medium",
+            "title": f"System-wide error rate is {total_errors/total_requests*100:.1f}%",
+            "description": "High error rates waste tokens on failed requests. Implement better error handling.",
+            "action": "Add retry logic with exponential backoff",
+        })
+
+    return {
+        "suggestions": suggestions,
+        "heavy_users": heavy_users[:10],  # Top 10
+        "department_insights": department_insights,
+        "summary": {
+            "total_tokens": total_tokens,
+            "total_requests": total_requests,
+            "total_users": len(user_stats),
+            "avg_tokens_per_user": round(avg_tokens_per_user, 0),
+            "total_cost_estimate": round(total_tokens * 0.00003, 4),
+        }
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1044,6 +1291,109 @@ Just ask naturally!"""
 
 
 # ---------------------------------------------------------------------------
+# Routes — Demo App (Customer Support Interface)
+# ---------------------------------------------------------------------------
+class DemoMessageRequest(BaseModel):
+    message: str
+    department: str = "Platform"
+    user_name: str = "Demo User"
+
+
+@app.post("/api/demo-app/message")
+async def demo_app_message(req: DemoMessageRequest):
+    """Process a single message from the demo app and return agent response."""
+    # Find or create a demo user for this department
+    demo_user = next(
+        (u for u in SAMPLE_USERS if u["department"] == req.department),
+        SAMPLE_USERS[0]  # Fallback to first user
+    )
+
+    # Initialize agents
+    memory = MemoryAgent()
+    search = SearchAgent()
+    support = SupportAgent(memory=memory, search=search)
+    billing = BillingAgent(memory=memory)
+    router = RouterAgent(support=support, billing=billing, search=search)
+
+    try:
+        # Route the message
+        result = await router.route(req.message)
+        result.user_id = demo_user["id"]
+        result.request_id = str(uuid.uuid4())[:8]
+        result.timestamp = time.time()
+
+        # Broadcast trace
+        await ws_manager.broadcast("trace", {
+            "index": len(store.all_results),
+            "request_id": result.request_id,
+            "agent": result.agent,
+            "action": result.action,
+            "latency_ms": round(result.latency_ms, 2),
+            "tokens": result.tokens_used,
+            "error": result.error,
+            "user_id": result.user_id,
+            "timestamp": result.timestamp,
+        })
+
+        # Store the result
+        store.all_results.append(result)
+        store._update_dept_spend([result])
+
+        # Check for budget alerts
+        budget_alerts = store.check_budget_alerts()
+        for alert in budget_alerts:
+            await ws_manager.broadcast("budget_alert", alert)
+
+        # Analyze for anomalies
+        new_anomalies = anomaly_detector.ingest([result])
+        for anomaly in new_anomalies:
+            await ws_manager.broadcast("anomaly", anomaly)
+
+        # Return the result with the actual agent response
+        return {
+            "success": True,
+            "agent": result.agent,
+            "action": result.action,
+            "output": result.output,  # The actual helpful response from the agent
+            "latency_ms": round(result.latency_ms, 2),
+            "tokens": result.tokens_used,
+            "error": result.error,
+            "request_id": result.request_id,
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Routes — Demo Mode
+# ---------------------------------------------------------------------------
+@app.post("/api/demo/start")
+async def start_demo(mode: str = "normal"):
+    """Start continuous traffic generation."""
+    if mode not in ["light", "normal", "peak"]:
+        return {"error": "Invalid mode. Must be: light, normal, or peak"}
+    await traffic_generator.start(mode)
+    return {"status": "running", "mode": mode}
+
+
+@app.post("/api/demo/stop")
+async def stop_demo():
+    """Stop traffic generation."""
+    await traffic_generator.stop()
+    return {"status": "stopped"}
+
+
+@app.get("/api/demo/status")
+async def get_demo_status():
+    """Get current demo state."""
+    return traffic_generator.get_status()
+
+
+# ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
 @app.get("/health")
@@ -1054,6 +1404,8 @@ async def health():
         "total_results": len(store.all_results),
         "anomalies": len(anomaly_detector.anomalies),
         "active_budgets": len(store.budgets),
+        "demo_mode": traffic_generator.mode,
+        "demo_running": traffic_generator.running,
     }
 
 

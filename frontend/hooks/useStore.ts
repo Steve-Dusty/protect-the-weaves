@@ -16,6 +16,7 @@ import type {
   BenchmarkRanking,
   TraceEvent,
   ActiveLayer,
+  DemoStatus,
 } from "@/types";
 
 // ─── State Shape ─────────────────────────────────────────────────────────────
@@ -33,6 +34,7 @@ export interface ObservatoryState {
   benchmarks: BenchmarkRanking[];
   liveTraces: TraceEvent[];
   wsConnected: boolean;
+  demoStatus: DemoStatus | null;
 }
 
 export const initialState: ObservatoryState = {
@@ -48,6 +50,7 @@ export const initialState: ObservatoryState = {
   benchmarks: [],
   liveTraces: [],
   wsConnected: false,
+  demoStatus: null,
 };
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -67,6 +70,7 @@ export type Action =
   | { type: "ADD_TRACE"; payload: TraceEvent }
   | { type: "CLEAR_TRACES" }
   | { type: "SET_WS_CONNECTED"; payload: boolean }
+  | { type: "SET_DEMO_STATUS"; payload: DemoStatus | null }
   | { type: "RESET" };
 
 // ─── Reducer ─────────────────────────────────────────────────────────────────

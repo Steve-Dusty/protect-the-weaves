@@ -175,6 +175,58 @@ export async function fetchConstellation(): Promise<ConstellationData> {
   return res.json();
 }
 
+export interface UsageSuggestion {
+  type: string;
+  severity: "high" | "medium" | "low";
+  title: string;
+  description: string;
+  action: string;
+}
+
+export interface HeavyUser {
+  user_id: string;
+  name: string;
+  department: string;
+  role: string;
+  requests: number;
+  tokens: number;
+  pct_of_total: number;
+  tokens_vs_avg: number;
+  errors: number;
+  severity: "high" | "medium" | "normal";
+  suggestion: string | null;
+}
+
+export interface DepartmentInsight {
+  department: string;
+  tokens: number;
+  requests: number;
+  users: number;
+  errors: number;
+  pct_of_total: number;
+  cost_estimate: number;
+  suggestions: string[];
+}
+
+export interface UsageSuggestionsResponse {
+  suggestions: UsageSuggestion[];
+  heavy_users: HeavyUser[];
+  department_insights: DepartmentInsight[];
+  summary: {
+    total_tokens: number;
+    total_requests: number;
+    total_users: number;
+    avg_tokens_per_user: number;
+    total_cost_estimate: number;
+  };
+}
+
+export async function fetchUsageSuggestions(): Promise<UsageSuggestionsResponse> {
+  const res = await fetch(`${BASE}/api/usage-suggestions`);
+  if (!res.ok) throw new Error(`Usage suggestions fetch failed: ${res.status}`);
+  return res.json();
+}
+
 // ─── MCP Tester API ──────────────────────────────────────────────────────────
 
 export interface MCPTool {

@@ -24,12 +24,13 @@ class BillingAgent:
         tokens = simulate_tokens(base=120, variance=30)
         error = maybe_error(rate=0.03)
 
-        balances = ["$142.50", "$0.00", "$1,287.33", "$49.99"]
+        balance = random.choice(["$142.50", "$0.00", "$1,287.33", "$49.99"])
+        output = f"💳 Account Balance for {account_id}:\n\nCurrent Balance: {balance}\nLast Updated: Just now\nPayment Status: Active\n\nYour next billing date is in 15 days. Need to update your payment method or have questions about charges? Let me know!"
 
         return AgentResult(
             agent=self.name,
             action="check_balance",
-            output=f"Current balance: {random.choice(balances)}" if not error else "",
+            output=output if not error else "",
             latency_ms=round(latency + mem.latency_ms, 2),
             tokens_used=tokens + mem.tokens_used,
             error=error,
@@ -49,10 +50,12 @@ class BillingAgent:
             value=f"refunded {amount}",
         )
 
+        output = f"✅ Refund Processed Successfully!\n\nAmount: {amount}\nAccount: {account_id}\nProcessing Time: 3-5 business days\nRefund ID: REF-{random.randint(10000, 99999)}\n\nThe funds will be returned to your original payment method. You'll receive a confirmation email shortly with tracking details. If you have any questions, feel free to reach out!"
+
         return AgentResult(
             agent=self.name,
             action="process_refund",
-            output=f"Refund of {amount} processed" if not error else "",
+            output=output if not error else "",
             latency_ms=round(latency + mem.latency_ms + store.latency_ms, 2),
             tokens_used=tokens + mem.tokens_used + store.tokens_used,
             error=error,

@@ -271,5 +271,16 @@ export type ActiveLayer =
   | "requests"
   | "departments"
   | "costs"
+  | "usage"
   | "live"
   | "mcp";
+
+export interface DemoStatus {
+  running: boolean;
+  mode: "off" | "light" | "normal" | "peak";
+  stats: {
+    requests_generated: number;
+    uptime_seconds: number;
+    current_rps: number;
+  };
+}

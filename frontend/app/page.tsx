@@ -23,6 +23,7 @@ import AgentLayer from "@/components/layers/AgentLayer";
 import RequestLayer from "@/components/layers/RequestLayer";
 import DepartmentLayer from "@/components/layers/DepartmentLayer";
 import CostLayer from "@/components/layers/CostLayer";
+import UsageLayer from "@/components/layers/UsageLayer";
 import LiveLayer from "@/components/layers/LiveLayer";
 import MCPTester from "@/components/MCPTester";
 import SimulatePanel from "@/components/SimulatePanel";
@@ -36,6 +37,7 @@ const LAYERS: { key: ActiveLayer; label: string; icon: string }[] = [
   { key: "requests", label: "Requests", icon: "↯" },
   { key: "departments", label: "Depts", icon: "◫" },
   { key: "costs", label: "Costs", icon: "$" },
+  { key: "usage", label: "Usage", icon: "👥" },
   { key: "live", label: "Live", icon: "●" },
   { key: "mcp", label: "MCP", icon: "⚡" },
 ];
@@ -54,24 +56,46 @@ export default function Home() {
     const ws = getWS();
     ws.connect();
 
+    let traceCount = 0;
+    let refreshTimeout: NodeJS.Timeout | null = null;
+
+    const refreshData = () => {
+      fetchGraph().then((g) => dispatch({ type: "SET_GRAPH", payload: g })).catch(() => {});
+      fetchAnomalies().then((a) => dispatch({ type: "SET_ANOMALIES", payload: a.anomalies })).catch(() => {});
+      fetchBenchmarks().then((b) => dispatch({ type: "SET_BENCHMARKS", payload: b.rankings })).catch(() => {});
+      fetchBudgets().then((b) => dispatch({ type: "SET_BUDGETS", payload: b.budgets })).catch(() => {});
+    };
+
     const unsubTrace = ws.on("trace", (d) => {
       dispatch({ type: "ADD_TRACE", payload: d as unknown as TraceEvent });
+      traceCount++;
+
+      // Refresh data every 5 traces or debounce refresh
+      if (traceCount >= 5) {
+        traceCount = 0;
+        refreshData();
+      } else if (!refreshTimeout) {
+        // Debounce: refresh 2 seconds after last trace if we haven't hit 5
+        refreshTimeout = setTimeout(() => {
+          refreshData();
+          refreshTimeout = null;
+          traceCount = 0;
+        }, 2000);
+      }
     });
     const unsubAnomaly = ws.on("anomaly", (d) => {
       dispatch({ type: "ADD_ANOMALY", payload: d as unknown as AnomalyEvent });
     });
     const unsubSim = ws.on("simulation_complete", () => {
       // Refresh data when simulation completes
-      fetchGraph().then((g) => dispatch({ type: "SET_GRAPH", payload: g })).catch(() => {});
-      fetchAnomalies().then((a) => dispatch({ type: "SET_ANOMALIES", payload: a.anomalies })).catch(() => {});
-      fetchBenchmarks().then((b) => dispatch({ type: "SET_BENCHMARKS", payload: b.rankings })).catch(() => {});
-      fetchBudgets().then((b) => dispatch({ type: "SET_BUDGETS", payload: b.budgets })).catch(() => {});
+      refreshData();
     });
 
     return () => {
       unsubTrace();
       unsubAnomaly();
       unsubSim();
+      if (refreshTimeout) clearTimeout(refreshTimeout);
     };
   }, []);
 
@@ -200,7 +224,7 @@ export default function Home() {
                 {LAYERS.find((l) => l.key === state.activeLayer)?.label}
               </span>
               <span className="text-2xs text-text-ghost font-mono">
-                Layer {LAYERS.findIndex((l) => l.key === state.activeLayer) + 1} of 7
+                Layer {LAYERS.findIndex((l) => l.key === state.activeLayer) + 1} of {LAYERS.length}
               </span>
             </div>
 
@@ -210,6 +234,7 @@ export default function Home() {
               {state.activeLayer === "requests" && <RequestLayer />}
               {state.activeLayer === "departments" && <DepartmentLayer />}
               {state.activeLayer === "costs" && <CostLayer />}
+              {state.activeLayer === "usage" && <UsageLayer />}
               {state.activeLayer === "live" && <LiveLayer />}
               {state.activeLayer === "mcp" && <MCPTester />}
             </div>
