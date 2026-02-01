@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+weave
+openai
+anthropic
+pydantic
+httpx
+python-dotenv
+fastmcp
+numpy
+websockets
